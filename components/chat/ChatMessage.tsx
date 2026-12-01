@@ -24,7 +24,7 @@ export function ChatMessage({ role, content, timestamp }: ChatMessageProps) {
             : 'bg-primary text-primary-foreground'
         )}
       >
-        <p className="text-sm whitespace-pre-wrap leading-relaxed">{content}</p>
+        <p className="text-sm whitespace-pre-wrap leading-relaxed" dir="auto">{content}</p>
         {timestamp && (
           <p
             className={cn(

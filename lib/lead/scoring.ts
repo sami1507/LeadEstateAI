@@ -1,12 +1,29 @@
 import { generateStructuredOutput } from '@/lib/ai/provider'
 import { SCORING_PROMPT, SUMMARY_PROMPT } from '@/lib/ai/prompts'
 import type { AIMessage } from '@/types/ai'
-import type { LeadInfo, LeadScore, LeadSummary } from '@/types/lead'
+import type { LeadInfo, LeadLabel, LeadScore, LeadScoreDetail, LeadSummary } from '@/types/lead'
 
-export async function scoreLeadWithAI(
-  messages: AIMessage[],
-  leadInfo: LeadInfo
-): Promise<LeadScore> {
+// The timeline is free text in the customer's own words (Arabic, Hebrew or English).
+const URGENT_TIMELINE = [
+  'فور', 'حالا', 'حالاً', 'عاجل', 'أسبوع', 'اسبوع', 'اليوم', 'بكرا', 'بكرة', 'غدا', 'غداً',
+  'מייד', 'מיד', 'דחוף', 'שבוע', 'היום', 'מחר', 'עכשיו',
+  'immediately', 'asap', 'urgent', 'week', 'today', 'tomorrow', 'right now',
+]
+
+const NEAR_TIMELINE = ['شهر', 'חודש', 'month']
+
+function includesAny(text: string, keywords: string[]): boolean {
+  const lower = text.toLowerCase()
+  return keywords.some((keyword) => lower.includes(keyword))
+}
+
+export function labelForScore(score: number): LeadLabel {
+  if (score >= 80) return 'Hot'
+  if (score >= 50) return 'Warm'
+  return 'Cold'
+}
+
+export async function scoreLeadWithAI(messages: AIMessage[], leadInfo: LeadInfo): Promise<LeadScore> {
   const scoringMessages: AIMessage[] = [
     {
       role: 'system',
@@ -14,87 +31,77 @@ export async function scoreLeadWithAI(
     },
     {
       role: 'user',
-      content: `المعلومات المستخرجة:\n${JSON.stringify(leadInfo, null, 2)}\n\nالمحادثة:\n${messages.map(m => `${m.role}: ${m.content}`).join('\n')}`,
+      content: `المعلومات المستخرجة:\n${JSON.stringify(leadInfo, null, 2)}\n\nالمحادثة:\n${messages
+        .map((m) => `${m.role}: ${m.content}`)
+        .join('\n')}`,
     },
   ]
 
-  const score = await generateStructuredOutput<LeadScore>(scoringMessages, {})
-  return score
+  const raw = await generateStructuredOutput<Partial<LeadScore>>(scoringMessages, {})
+  const score = Math.max(0, Math.min(100, Math.round(Number(raw?.score) || 0)))
+  const reasons = Array.isArray(raw?.reasons) ? raw.reasons.filter((r) => typeof r === 'string').slice(0, 10) : []
+
+  return { score, label: labelForScore(score), reasons }
 }
 
+/** Deterministic score: every point is traceable to a reason the agent can read. */
 export function scoreLeadWithRules(leadInfo: LeadInfo): LeadScore {
-  let score = 0
-  const reasons: string[] = []
+  const details: LeadScoreDetail[] = []
+  const add = (reason: string, weight: number) => details.push({ reason, weight })
 
   if (leadInfo.intent && leadInfo.intent !== 'unknown') {
-    score += 10
-    reasons.push('نية واضحة')
+    add('نية واضحة', 10)
   } else {
-    score -= 10
-    reasons.push('نية غير واضحة')
+    add('نية غير واضحة', -10)
   }
 
   if (leadInfo.city) {
-    score += 15
-    reasons.push('حدد المدينة')
+    add('حدد المدينة', 15)
   }
 
   if (leadInfo.area) {
-    score += 10
-    reasons.push('حدد المنطقة')
+    add('حدد المنطقة', 10)
   }
 
-  if (leadInfo.budget_min || leadInfo.budget_text) {
-    score += 20
-    reasons.push('حدد ميزانية')
+  if (leadInfo.budget_min || leadInfo.budget_max || leadInfo.budget_text) {
+    add('حدد ميزانية', 20)
   } else {
-    score -= 10
-    reasons.push('لم يحدد ميزانية')
+    add('لم يحدد ميزانية', -10)
   }
 
   if (leadInfo.rooms) {
-    score += 10
-    reasons.push('حدد عدد الغرف')
+    add('حدد عدد الغرف', 10)
   }
 
   if (leadInfo.timeline) {
-    if (leadInfo.timeline.includes('فور') || leadInfo.timeline.includes('أسبوع') || leadInfo.timeline.includes('عاجل')) {
-      score += 15
-      reasons.push('موعد دخول قريب')
-    } else if (leadInfo.timeline.includes('شهر')) {
-      score += 10
-      reasons.push('موعد دخول متوسط')
+    if (includesAny(leadInfo.timeline, URGENT_TIMELINE)) {
+      add('موعد دخول قريب', 15)
+    } else if (includesAny(leadInfo.timeline, NEAR_TIMELINE)) {
+      add('موعد دخول متوسط', 10)
     } else {
-      score += 5
-      reasons.push('موعد دخول بعيد')
+      add('موعد دخول بعيد', 5)
     }
   }
 
   if (leadInfo.phone) {
-    score += 15
-    reasons.push('قدم رقم هاتف')
+    add('قدم رقم هاتف', 15)
   } else {
-    score -= 15
-    reasons.push('لم يقدم رقم هاتف')
+    add('لم يقدم رقم هاتف', -15)
   }
 
   if (leadInfo.name) {
-    score += 5
-    reasons.push('قدم اسمه')
+    add('قدم اسمه', 5)
   }
 
-  score = Math.max(0, Math.min(100, score))
+  const total = details.reduce((sum, detail) => sum + detail.weight, 0)
+  const score = Math.max(0, Math.min(100, total))
 
-  let label: 'Hot' | 'Warm' | 'Cold'
-  if (score >= 80) {
-    label = 'Hot'
-  } else if (score >= 50) {
-    label = 'Warm'
-  } else {
-    label = 'Cold'
+  return {
+    score,
+    label: labelForScore(score),
+    reasons: details.map((detail) => detail.reason),
+    details,
   }
-
-  return { score, label, reasons }
 }
 
 export async function summarizeLead(
@@ -109,10 +116,18 @@ export async function summarizeLead(
     },
     {
       role: 'user',
-      content: `المعلومات:\n${JSON.stringify(leadInfo, null, 2)}\n\nالتقييم: ${score.label} (${score.score}/100)\n\nالمحادثة:\n${messages.slice(-10).map(m => `${m.role}: ${m.content}`).join('\n')}`,
+      content: `المعلومات:\n${JSON.stringify(leadInfo, null, 2)}\n\nالتقييم: ${score.label} (${score.score}/100)\n\nالمحادثة:\n${messages
+        .slice(-10)
+        .map((m) => `${m.role}: ${m.content}`)
+        .join('\n')}`,
     },
   ]
 
-  const summary = await generateStructuredOutput<LeadSummary>(summaryMessages, {})
-  return summary
+  const raw = await generateStructuredOutput<Partial<LeadSummary>>(summaryMessages, {})
+
+  return {
+    summary: typeof raw?.summary === 'string' ? raw.summary.slice(0, 2000) : '',
+    suggested_next_action:
+      typeof raw?.suggested_next_action === 'string' ? raw.suggested_next_action.slice(0, 500) : '',
+  }
 }

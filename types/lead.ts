@@ -17,10 +17,17 @@ export interface LeadInfo {
   email?: string
 }
 
+export interface LeadScoreDetail {
+  reason: string
+  weight: number
+}
+
 export interface LeadScore {
   score: number
   label: LeadLabel
   reasons: string[]
+  /** Points behind each reason. Present for rule-based scores. */
+  details?: LeadScoreDetail[]
 }
 
 export interface LeadSummary {

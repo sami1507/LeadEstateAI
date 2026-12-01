@@ -10,6 +10,16 @@ function getResendClient() {
   return resend
 }
 
+export function escapeHtml(value: unknown): string {
+  if (value === null || value === undefined) return ''
+  return String(value)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+}
+
 interface SendLeadNotificationParams {
   to: string
   companyName: string
@@ -32,6 +42,29 @@ export async function sendLeadNotification(params: SendLeadNotificationParams) {
     leadId,
     dashboardUrl,
   } = params
+
+  const budgetLabel =
+    leadInfo.budget_text ||
+    (leadInfo.budget_min || leadInfo.budget_max
+      ? [leadInfo.budget_min, leadInfo.budget_max].filter(Boolean).join(' - ')
+      : '')
+  const leadUrl = `${dashboardUrl.replace(/\/$/, '')}/dashboard/leads/${leadId}`
+
+  // Everything below comes from the customer's chat or the model, so it is
+  // escaped before it goes into the HTML body.
+  const safe = {
+    companyName: escapeHtml(companyName),
+    name: escapeHtml(leadInfo.name),
+    phone: escapeHtml(leadInfo.phone),
+    city: escapeHtml(leadInfo.city),
+    area: escapeHtml(leadInfo.area),
+    budget: escapeHtml(budgetLabel),
+    rooms: escapeHtml(leadInfo.rooms),
+    timeline: escapeHtml(leadInfo.timeline),
+    summary: escapeHtml(summary),
+    suggestedAction: escapeHtml(suggestedAction),
+    leadUrl: escapeHtml(leadUrl),
+  }
 
   const labelEmoji = score.label === 'Hot' ? '🔥' : score.label === 'Warm' ? '⚡' : '❄️'
   const intentText = {
@@ -158,7 +191,7 @@ export async function sendLeadNotification(params: SendLeadNotificationParams) {
   <div class="container">
     <div class="header">
       <h1 style="margin: 0; color: #111827;">عميل محتمل جديد ${labelEmoji}</h1>
-      <p style="margin: 10px 0 0 0; color: #6b7280;">${companyName}</p>
+      <p style="margin: 10px 0 0 0; color: #6b7280;">${safe.companyName}</p>
     </div>
 
     <div style="margin-bottom: 20px;">
@@ -169,14 +202,14 @@ export async function sendLeadNotification(params: SendLeadNotificationParams) {
       ${leadInfo.name ? `
       <div class="info-item">
         <div class="info-label">الاسم</div>
-        <div class="info-value">${leadInfo.name}</div>
+        <div class="info-value">${safe.name}</div>
       </div>
       ` : ''}
       
       ${leadInfo.phone ? `
       <div class="info-item">
         <div class="info-label">رقم الهاتف</div>
-        <div class="info-value" style="direction: ltr; text-align: right;">${leadInfo.phone}</div>
+        <div class="info-value" style="direction: ltr; text-align: right;">${safe.phone}</div>
       </div>
       ` : ''}
       
@@ -188,53 +221,53 @@ export async function sendLeadNotification(params: SendLeadNotificationParams) {
       ${leadInfo.city ? `
       <div class="info-item">
         <div class="info-label">المدينة</div>
-        <div class="info-value">${leadInfo.city}${leadInfo.area ? ` - ${leadInfo.area}` : ''}</div>
+        <div class="info-value">${safe.city}${safe.area ? ` - ${safe.area}` : ''}</div>
       </div>
       ` : ''}
       
-      ${leadInfo.budget_text || leadInfo.budget_min ? `
+      ${budgetLabel ? `
       <div class="info-item">
         <div class="info-label">الميزانية</div>
-        <div class="info-value">${leadInfo.budget_text || `${leadInfo.budget_min}${leadInfo.budget_max ? ` - ${leadInfo.budget_max}` : ''}`}</div>
+        <div class="info-value">${safe.budget}</div>
       </div>
       ` : ''}
       
       ${leadInfo.rooms ? `
       <div class="info-item">
         <div class="info-label">عدد الغرف</div>
-        <div class="info-value">${leadInfo.rooms}</div>
+        <div class="info-value">${safe.rooms}</div>
       </div>
       ` : ''}
       
       ${leadInfo.timeline ? `
       <div class="info-item">
         <div class="info-label">موعد الدخول</div>
-        <div class="info-value">${leadInfo.timeline}</div>
+        <div class="info-value">${safe.timeline}</div>
       </div>
       ` : ''}
     </div>
 
     <div class="summary">
       <h3 style="margin: 0 0 10px 0; color: #1e40af;">الملخص</h3>
-      <p style="margin: 0;">${summary}</p>
+      <p style="margin: 0;">${safe.summary}</p>
     </div>
 
     <div class="action">
       <h3 style="margin: 0 0 10px 0; color: #047857;">الخطوة المقترحة</h3>
-      <p style="margin: 0; font-weight: bold;">${suggestedAction}</p>
+      <p style="margin: 0; font-weight: bold;">${safe.suggestedAction}</p>
     </div>
 
     ${score.reasons.length > 0 ? `
     <div style="margin-top: 20px;">
       <h3 style="color: #374151;">أسباب التقييم</h3>
       <ul class="reasons">
-        ${score.reasons.map(reason => `<li>• ${reason}</li>`).join('')}
+        ${score.reasons.map(reason => `<li>• ${escapeHtml(reason)}</li>`).join('')}
       </ul>
     </div>
     ` : ''}
 
     <div style="text-align: center;">
-      <a href="${dashboardUrl}/dashboard/leads/${leadId}" class="button">
+      <a href="${safe.leadUrl}" class="button">
         عرض التفاصيل الكاملة
       </a>
     </div>
@@ -254,7 +287,7 @@ ${leadInfo.name ? `الاسم: ${leadInfo.name}` : ''}
 ${leadInfo.phone ? `الهاتف: ${leadInfo.phone}` : ''}
 النية: ${intentText}
 ${leadInfo.city ? `المدينة: ${leadInfo.city}${leadInfo.area ? ` - ${leadInfo.area}` : ''}` : ''}
-${leadInfo.budget_text || leadInfo.budget_min ? `الميزانية: ${leadInfo.budget_text || `${leadInfo.budget_min}${leadInfo.budget_max ? ` - ${leadInfo.budget_max}` : ''}`}` : ''}
+${budgetLabel ? `الميزانية: ${budgetLabel}` : ''}
 ${leadInfo.rooms ? `الغرف: ${leadInfo.rooms}` : ''}
 ${leadInfo.timeline ? `موعد الدخول: ${leadInfo.timeline}` : ''}
 
@@ -267,7 +300,7 @@ ${suggestedAction}
 أسباب التقييم:
 ${score.reasons.map(r => `• ${r}`).join('\n')}
 
-عرض التفاصيل: ${dashboardUrl}/dashboard/leads/${leadId}
+عرض التفاصيل: ${leadUrl}
   `
 
   try {
@@ -279,7 +312,7 @@ ${score.reasons.map(r => `• ${r}`).join('\n')}
     const { data, error } = await client.emails.send({
       from: process.env.RESEND_FROM_EMAIL || 'LeadEstate AI <noreply@leadestate.ai>',
       to,
-      subject: `عميل ${score.label} جديد من ${companyName} ${labelEmoji}`,
+      subject: `عميل ${score.label} جديد من ${companyName} ${labelEmoji}`.replace(/[\r\n]+/g, ' '),
       html,
       text,
     })

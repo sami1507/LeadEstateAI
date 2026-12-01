@@ -1,5 +1,5 @@
 import Link from 'next/link'
-import { Button } from '@/components/ui/button'
+import { buttonVariants } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { MessageSquare, TrendingUp, Shield, Zap, Users, BarChart } from 'lucide-react'
 
@@ -13,11 +13,11 @@ export default function HomePage() {
             <h1 className="text-2xl font-bold">LeadEstate AI</h1>
           </div>
           <nav className="flex items-center gap-4">
-            <Link href="/dashboard">
-              <Button variant="ghost">لوحة التحكم</Button>
+            <Link href="/dashboard" className={buttonVariants({ variant: 'ghost' })}>
+              لوحة التحكم
             </Link>
-            <Link href="/dashboard">
-              <Button>تسجيل الدخول</Button>
+            <Link href="/login" className={buttonVariants()}>
+              تسجيل الدخول
             </Link>
           </nav>
         </div>
@@ -37,16 +37,12 @@ export default function HomePage() {
               وفر وقت فريقك وركز على العملاء الجادين فقط.
             </p>
             <div className="flex gap-4 justify-center">
-              <Link href="/chat/alfa-real-estate">
-                <Button size="lg" className="text-lg px-8">
-                  جرب المساعد الآن
-                </Button>
-              </Link>
-              <Link href="/dashboard">
-                <Button size="lg" variant="outline" className="text-lg px-8">
-                  عرض لوحة التحكم
-                </Button>
-              </Link>
+              <Link href="/chat/alfa-real-estate" className={buttonVariants({ size: 'lg', className: 'text-lg px-8' })}>
+              جرب المساعد الآن
+            </Link>
+              <Link href="/dashboard" className={buttonVariants({ variant: 'outline', size: 'lg', className: 'text-lg px-8' })}>
+              عرض لوحة التحكم
+            </Link>
             </div>
           </div>
         </section>
@@ -154,10 +150,8 @@ export default function HomePage() {
             جرب المساعد الآن أو تواصل معنا لإعداد مكتبك
           </p>
           <div className="flex gap-4 justify-center">
-            <Link href="/chat/alfa-real-estate">
-              <Button size="lg" className="text-lg px-8">
-                جرب المساعد الآن
-              </Button>
+            <Link href="/chat/alfa-real-estate" className={buttonVariants({ size: 'lg', className: 'text-lg px-8' })}>
+              جرب المساعد الآن
             </Link>
           </div>
         </section>
@@ -165,7 +159,7 @@ export default function HomePage() {
 
       <footer className="border-t bg-gray-50 py-8">
         <div className="container mx-auto px-4 text-center text-gray-600">
-          <p>© 2024 LeadEstate AI - مساعد العقارات الذكي</p>
+          <p>© {new Date().getFullYear()} LeadEstate AI - مساعد العقارات الذكي</p>
           <p className="text-sm mt-2">نظام ذكي لإدارة العملاء المحتملين للمكاتب العقارية</p>
         </div>
       </footer>

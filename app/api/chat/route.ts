@@ -1,262 +1,281 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { createServiceClient } from '@/lib/supabase/server'
+import { createAdminClient } from '@/lib/supabase/admin'
 import { getCompanyBySlug } from '@/lib/auth/company'
 import { generateChatCompletion } from '@/lib/ai/provider'
-import { extractLeadInfo, mergeLeadInfo, isLeadInfoComplete, getNextQuestion } from '@/lib/lead/extraction'
+import { buildSystemPrompt } from '@/lib/ai/prompts'
+import {
+  extractLeadInfo,
+  getClosingMessage,
+  getMissingQuestion,
+  getNextQuestion,
+  hasLeadSignal,
+  isLeadInfoComplete,
+  mergeLeadInfo,
+} from '@/lib/lead/extraction'
+import { leadInfoEquals, leadRowToInfo } from '@/lib/lead/mapping'
 import { scoreLeadWithRules, summarizeLead } from '@/lib/lead/scoring'
 import { sendLeadNotification } from '@/lib/email/resend'
-import { SYSTEM_PROMPT } from '@/lib/ai/prompts'
 import { chatRequestSchema, validateRequest } from '@/lib/validation/schemas'
-import { checkRateLimit } from '@/lib/security/rate-limit'
+import { checkRateLimit, getClientIp } from '@/lib/security/rate-limit'
 import type { AIMessage } from '@/types/ai'
-import type { LeadInfo } from '@/types/lead'
+import type { LeadInfo, LeadScore } from '@/types/lead'
+import type { Json } from '@/types/database'
+import type { Lead } from '@/types/models'
 
 export const dynamic = 'force-dynamic'
+export const maxDuration = 30
 
-const SENSITIVE_PATTERNS = [
-  /\d{10}/g, // Phone numbers (10 digits)
-  /\d{3}[-.\s]?\d{3}[-.\s]?\d{4}/g, // Formatted phone numbers
-]
+// How many stored messages are sent to the model on each turn.
+const HISTORY_LIMIT = 30
 
-function sanitizeForLog(text: string): string {
-  let sanitized = text
-  for (const pattern of SENSITIVE_PATTERNS) {
-    sanitized = sanitized.replace(pattern, '[REDACTED]')
+const SESSION_LIMIT = { maxRequests: 20, windowMs: 60 * 60 * 1000 }
+const IP_LIMIT = { maxRequests: 60, windowMs: 60 * 60 * 1000 }
+
+type AdminClient = ReturnType<typeof createAdminClient>
+
+function tooManyRequests(limit: { limit: number; remaining: number; reset: number }) {
+  return NextResponse.json(
+    {
+      error: 'Too many requests. Please try again later.',
+      retryAfter: Math.max(1, Math.ceil((limit.reset - Date.now()) / 1000)),
+    },
+    {
+      status: 429,
+      headers: {
+        'X-RateLimit-Limit': limit.limit.toString(),
+        'X-RateLimit-Remaining': limit.remaining.toString(),
+        'X-RateLimit-Reset': limit.reset.toString(),
+      },
+    }
+  )
+}
+
+function leadColumns(info: LeadInfo, score: LeadScore) {
+  return {
+    name: info.name ?? null,
+    phone: info.phone ?? null,
+    email: info.email ?? null,
+    intent: info.intent ?? null,
+    city: info.city ?? null,
+    area: info.area ?? null,
+    budget_min: info.budget_min ?? null,
+    budget_max: info.budget_max ?? null,
+    budget_text: info.budget_text ?? null,
+    rooms: info.rooms ?? null,
+    timeline: info.timeline ?? null,
+    property_type: info.property_type ?? null,
+    score: score.score,
+    label: score.label,
+    raw_extracted_json: info as unknown as Json,
   }
-  return sanitized
+}
+
+async function replaceScoreReasons(supabase: AdminClient, companyId: string, leadId: string, score: LeadScore) {
+  const rows = (score.details ?? score.reasons.map((reason) => ({ reason, weight: null }))).map((detail) => ({
+    company_id: companyId,
+    lead_id: leadId,
+    reason: detail.reason,
+    weight: detail.weight,
+  }))
+
+  const { error: deleteError } = await supabase.from('lead_score_reasons').delete().eq('lead_id', leadId)
+  if (deleteError) throw deleteError
+
+  if (rows.length > 0) {
+    const { error: insertError } = await supabase.from('lead_score_reasons').insert(rows)
+    if (insertError) throw insertError
+  }
 }
 
 export async function POST(request: NextRequest) {
   try {
-    const body = await request.json()
-    
+    let body: unknown
+    try {
+      body = await request.json()
+    } catch {
+      return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 })
+    }
+
     const validation = validateRequest(chatRequestSchema, body)
     if (!validation.success) {
-      return NextResponse.json(
-        { error: (validation as { success: false; error: string }).error },
-        { status: 400 }
-      )
+      return NextResponse.json({ error: validation.error }, { status: 400 })
     }
 
-    const { companySlug, sessionId, message, conversationHistory } = validation.data as {
-      companySlug: string
-      sessionId: string
-      message: string
-      conversationHistory: Array<{ role: 'user' | 'assistant' | 'system'; content: string }>
-    }
+    const { companySlug, sessionId, message } = validation.data
 
-    // Rate limiting
-    const rateLimitKey = `${companySlug}:${sessionId}`
-    const rateLimit = checkRateLimit(rateLimitKey)
-    
-    if (!rateLimit.success) {
-      return NextResponse.json(
-        { 
-          error: 'Too many requests. Please try again later.',
-          retryAfter: Math.ceil((rateLimit.reset - Date.now()) / 1000)
-        },
-        { 
-          status: 429,
-          headers: {
-            'X-RateLimit-Limit': rateLimit.limit.toString(),
-            'X-RateLimit-Remaining': rateLimit.remaining.toString(),
-            'X-RateLimit-Reset': rateLimit.reset.toString()
-          }
-        }
-      )
+    // The session id comes from the browser, so it is limited together with
+    // the caller's IP: rotating session ids does not reset the budget.
+    const sessionLimit = checkRateLimit(`${companySlug}:${sessionId}`, SESSION_LIMIT)
+    if (!sessionLimit.success) {
+      return tooManyRequests(sessionLimit)
+    }
+    const ipLimit = checkRateLimit(`${companySlug}:ip:${getClientIp(request)}`, IP_LIMIT)
+    if (!ipLimit.success) {
+      return tooManyRequests(ipLimit)
     }
 
     const company = await getCompanyBySlug(companySlug)
     if (!company) {
-      return NextResponse.json(
-        { error: 'Company not found' },
-        { status: 404 }
-      )
+      return NextResponse.json({ error: 'Company not found' }, { status: 404 })
     }
 
-    const supabase = await createServiceClient()
+    const supabase = createAdminClient()
+    const language = company.settings.assistant_language
+    const askForPhone = company.settings.ask_for_phone
+    const questionOptions = { language, askForPhone }
 
-    let conversation = await supabase
+    // --- Conversation and history (always read from the database) -----------
+    const { data: existingConversation, error: conversationError } = await supabase
       .from('conversations')
-      .select('*')
-      .eq('company_id', (company as any).id)
+      .select('id, lead_id')
+      .eq('company_id', company.id)
       .eq('session_id', sessionId)
-      .single()
+      .order('created_at', { ascending: true })
+      .limit(1)
+      .maybeSingle()
 
-    if (!conversation.data) {
-      const { data: newConversation, error } = await supabase
+    if (conversationError) throw conversationError
+
+    let conversation = existingConversation
+    let history: AIMessage[] = []
+
+    if (!conversation) {
+      const { data: created, error } = await supabase
         .from('conversations')
-        .insert({
-          company_id: (company as any).id,
-          session_id: sessionId,
-        } as any)
-        .select()
+        .insert({ company_id: company.id, session_id: sessionId })
+        .select('id, lead_id')
         .single()
 
       if (error) throw error
-      conversation.data = newConversation
+      conversation = created
+
+      // Store the greeting the visitor saw, so the transcript in the dashboard
+      // and the context given to the model both start where the chat started.
+      if (company.settings.opening_hook) {
+        const { error: hookError } = await supabase.from('messages').insert({
+          company_id: company.id,
+          conversation_id: conversation.id,
+          role: 'assistant',
+          content: company.settings.opening_hook,
+        })
+        if (hookError) throw hookError
+        history = [{ role: 'assistant', content: company.settings.opening_hook }]
+      }
+    } else {
+      const { data: stored, error } = await supabase
+        .from('messages')
+        .select('role, content')
+        .eq('conversation_id', conversation.id)
+        .in('role', ['user', 'assistant'])
+        .order('created_at', { ascending: false })
+        .limit(HISTORY_LIMIT)
+
+      if (error) throw error
+      history = (stored ?? [])
+        .reverse()
+        .map((row) => ({ role: row.role === 'user' ? 'user' : 'assistant', content: row.content }))
     }
 
-    await supabase.from('messages').insert({
-      company_id: (company as any).id,
-      conversation_id: (conversation.data as any).id,
+    const { error: userMessageError } = await supabase.from('messages').insert({
+      company_id: company.id,
+      conversation_id: conversation.id,
       role: 'user',
       content: message,
-    } as any)
+    })
+    if (userMessageError) throw userMessageError
 
-    const messages: AIMessage[] = [
-      { role: 'system', content: SYSTEM_PROMPT },
-      ...conversationHistory.map((msg: any) => ({
-        role: msg.role,
-        content: msg.content,
-      })),
-      { role: 'user', content: message },
-    ]
+    const allMessages: AIMessage[] = [...history, { role: 'user', content: message }]
 
-    const allMessages = [
-      ...conversationHistory.map((msg: any) => ({
-        role: msg.role,
-        content: msg.content,
-      })),
-      { role: 'user', content: message },
-    ]
+    // --- Extract what the customer has told us so far -----------------------
+    let extractedInfo: LeadInfo = {}
+    try {
+      extractedInfo = await extractLeadInfo(allMessages)
+    } catch (error) {
+      // The reply below still goes out; the next message gets another chance.
+      console.error('Lead extraction failed:', error instanceof Error ? error.message : error)
+    }
 
-    const extractedInfo = await extractLeadInfo(allMessages)
-
-    let existingLead: any = null
-    if ((conversation.data as any).lead_id) {
+    let existingLead: Lead | null = null
+    if (conversation.lead_id) {
       const { data } = await supabase
         .from('leads')
         .select('*')
-        .eq('id', (conversation.data as any).lead_id)
-        .single()
+        .eq('id', conversation.lead_id)
+        .eq('company_id', company.id)
+        .maybeSingle()
       existingLead = data
     }
 
-    const currentLeadInfo: LeadInfo = existingLead
-      ? {
-          intent: existingLead.intent as any,
-          city: existingLead.city,
-          area: existingLead.area,
-          budget_min: existingLead.budget_min ? Number(existingLead.budget_min) : undefined,
-          budget_max: existingLead.budget_max ? Number(existingLead.budget_max) : undefined,
-          budget_text: existingLead.budget_text,
-          rooms: existingLead.rooms,
-          timeline: existingLead.timeline,
-          property_type: existingLead.property_type,
-          name: existingLead.name,
-          phone: existingLead.phone,
-          email: existingLead.email,
-        }
-      : {}
+    const currentInfo = existingLead ? leadRowToInfo(existingLead) : {}
+    const mergedInfo = mergeLeadInfo(currentInfo, extractedInfo)
 
-    const mergedInfo = mergeLeadInfo(currentLeadInfo, extractedInfo)
-
-    const shouldCreateOrUpdateLead = mergedInfo.phone || mergedInfo.city || mergedInfo.intent
-
-    let leadId = (conversation.data as any).lead_id
-    let shouldSendNotification = false
-
-    if (shouldCreateOrUpdateLead) {
+    // --- Create or update the lead ------------------------------------------
+    if (hasLeadSignal(mergedInfo)) {
       const score = scoreLeadWithRules(mergedInfo)
+      const hasContact = Boolean(mergedInfo.phone || mergedInfo.email)
+      const infoChanged = !existingLead || !leadInfoEquals(currentInfo, mergedInfo)
+
+      let leadId: string
+      let shouldNotify = false
 
       if (existingLead) {
-        const wasPhoneMissing = !existingLead.phone
-        const nowHasPhone = !!mergedInfo.phone
+        leadId = existingLead.id
 
-        await (supabase
-          .from('leads') as any)
-          .update({
-            name: mergedInfo.name,
-            phone: mergedInfo.phone,
-            email: mergedInfo.email,
-            intent: mergedInfo.intent,
-            city: mergedInfo.city,
-            area: mergedInfo.area,
-            budget_min: mergedInfo.budget_min,
-            budget_max: mergedInfo.budget_max,
-            budget_text: mergedInfo.budget_text,
-            rooms: mergedInfo.rooms,
-            timeline: mergedInfo.timeline,
-            property_type: mergedInfo.property_type,
-            score: score.score,
-            label: score.label,
-            raw_extracted_json: mergedInfo,
-          })
-          .eq('id', existingLead.id)
-
-        if (wasPhoneMissing && nowHasPhone) {
-          shouldSendNotification = true
+        if (infoChanged) {
+          const { error } = await supabase
+            .from('leads')
+            .update(leadColumns(mergedInfo, score))
+            .eq('id', leadId)
+          if (error) throw error
         }
+
+        const hadContact = Boolean(existingLead.phone || existingLead.email)
+        const becameHot = existingLead.label !== 'Hot' && score.label === 'Hot'
+        shouldNotify = (!hadContact && hasContact) || becameHot
       } else {
-        const { data: newLead, error } = await (supabase
-          .from('leads') as any)
-          .insert({
-            company_id: (company as any).id,
-            name: mergedInfo.name,
-            phone: mergedInfo.phone,
-            email: mergedInfo.email,
-            intent: mergedInfo.intent,
-            city: mergedInfo.city,
-            area: mergedInfo.area,
-            budget_min: mergedInfo.budget_min,
-            budget_max: mergedInfo.budget_max,
-            budget_text: mergedInfo.budget_text,
-            rooms: mergedInfo.rooms,
-            timeline: mergedInfo.timeline,
-            property_type: mergedInfo.property_type,
-            score: score.score,
-            label: score.label,
-            raw_extracted_json: mergedInfo,
-          })
-          .select()
+        const { data: newLead, error } = await supabase
+          .from('leads')
+          .insert({ company_id: company.id, ...leadColumns(mergedInfo, score) })
+          .select('id')
           .single()
-
         if (error) throw error
-        leadId = (newLead as any).id
+        leadId = newLead.id
 
-        await (supabase
-          .from('conversations') as any)
+        const { error: linkError } = await supabase
+          .from('conversations')
           .update({ lead_id: leadId })
-          .eq('id', (conversation.data as any).id)
+          .eq('id', conversation.id)
+        if (linkError) throw linkError
 
-        if (mergedInfo.phone || score.label === 'Hot') {
-          shouldSendNotification = true
-        }
+        shouldNotify = hasContact || score.label === 'Hot'
       }
 
-      if (shouldSendNotification && leadId) {
-        try {
+      // Follow-up work must never cost the customer their reply.
+      try {
+        if (infoChanged) {
+          await replaceScoreReasons(supabase, company.id, leadId, score)
+        }
+
+        // Keep the summary current for every lead the team can act on.
+        if (shouldNotify || (infoChanged && (hasContact || score.label === 'Hot'))) {
           const summary = await summarizeLead(allMessages, mergedInfo, score)
 
-          await (supabase
-            .from('leads') as any)
-            .update({
-              summary: summary.summary,
-              suggested_next_action: summary.suggested_next_action,
-            })
-            .eq('id', leadId)
-
-          await supabase
-            .from('lead_score_reasons')
-            .delete()
-            .eq('lead_id', leadId)
-
-          for (const reason of score.reasons) {
-            await supabase.from('lead_score_reasons').insert({
-              company_id: (company as any).id,
-              lead_id: leadId,
-              reason,
-            } as any)
+          if (summary.summary || summary.suggested_next_action) {
+            await supabase
+              .from('leads')
+              .update({
+                summary: summary.summary || null,
+                suggested_next_action: summary.suggested_next_action || null,
+              })
+              .eq('id', leadId)
           }
 
-          const notificationEmail =
-            (company as any).settings?.[0]?.notification_email || (company as any).contact_email
+          const notificationEmail = company.settings.notification_email || company.contact_email
 
-          if (notificationEmail) {
+          if (shouldNotify && notificationEmail) {
             const result = await sendLeadNotification({
               to: notificationEmail,
-              companyName: (company as any).name,
+              companyName: company.name,
               leadInfo: mergedInfo,
               score,
               summary: summary.summary,
@@ -266,51 +285,69 @@ export async function POST(request: NextRequest) {
             })
 
             await supabase.from('notification_logs').insert({
-              company_id: (company as any).id,
+              company_id: company.id,
               lead_id: leadId,
               channel: 'email',
               recipient: notificationEmail,
               status: result.success ? 'sent' : 'failed',
-              error_message: result.success ? null : String(result.error),
-            } as any)
+              error_message: result.success ? null : String(result.error).slice(0, 500),
+            })
           }
-        } catch (error) {
-          console.error('Failed to send notification:', error)
         }
+      } catch (error) {
+        console.error('Lead follow-up failed:', error instanceof Error ? error.message : error)
       }
     }
 
-    const isComplete = isLeadInfoComplete(mergedInfo)
-    let reply: string
+    // --- Reply ---------------------------------------------------------------
+    const systemPrompt = buildSystemPrompt({ companyName: company.name, language, askForPhone })
+    const knownInfo = `المعلومات المتوفرة حالياً: ${JSON.stringify(mergedInfo, null, 2)}`
+    const recentMessages = allMessages.slice(-6)
 
-    if (isComplete) {
-      reply = getNextQuestion(mergedInfo, (company as any).name)
+    const closingMessage = getClosingMessage(company.name, language)
+    const missingQuestion = getMissingQuestion(mergedInfo, questionOptions)
+    const closingAlreadySent = history.some((m) => m.role === 'assistant' && m.content === closingMessage)
+
+    let reply = ''
+
+    if (isLeadInfoComplete(mergedInfo, questionOptions) && missingQuestion) {
+      reply = missingQuestion
+    } else if (isLeadInfoComplete(mergedInfo, questionOptions) && !closingAlreadySent) {
+      reply = closingMessage
     } else {
-      const contextualMessages: AIMessage[] = [
-        { role: 'system', content: SYSTEM_PROMPT },
-        {
-          role: 'system',
-          content: `المعلومات المتوفرة حالياً: ${JSON.stringify(mergedInfo, null, 2)}`,
-        },
-        ...allMessages.slice(-6),
+      const messages: AIMessage[] = [
+        { role: 'system', content: systemPrompt },
+        { role: 'system', content: knownInfo },
       ]
+      if (closingAlreadySent) {
+        messages.push({
+          role: 'system',
+          content:
+            'تم جمع كل المعلومات وإرسال الطلب للفريق. أجب باختصار عن ما يسأله العميل، وذكّره أن الفريق سيتواصل معه. لا تعد طرح الأسئلة.',
+        })
+      }
+      messages.push(...recentMessages)
 
-      reply = await generateChatCompletion(contextualMessages)
+      reply = (await generateChatCompletion(messages)).trim()
+      if (!reply) {
+        reply = getNextQuestion(mergedInfo, company.name, questionOptions)
+      }
     }
 
-    await supabase.from('messages').insert({
-      company_id: (company as any).id,
-      conversation_id: (conversation.data as any).id,
+    const { error: replyError } = await supabase.from('messages').insert({
+      company_id: company.id,
+      conversation_id: conversation.id,
       role: 'assistant',
       content: reply,
-    } as any)
+    })
+    if (replyError) {
+      console.error('Failed to store assistant reply:', replyError.message)
+    }
 
     return NextResponse.json({ reply })
   } catch (error) {
-    console.error('Chat API error:', error)
-    return NextResponse.json(
-      { error: 'Internal server error' },
-      { status: 500 }
-    )
+    // Message content is never logged: it holds names and phone numbers.
+    console.error('Chat API error:', error instanceof Error ? error.message : error)
+    return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
   }
 }

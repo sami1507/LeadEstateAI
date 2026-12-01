@@ -8,8 +8,9 @@ interface RateLimitEntry {
 
 const rateLimitStore = new Map<string, RateLimitEntry>()
 
-// Clean up expired entries every 5 minutes
-setInterval(() => {
+// Clean up expired entries every 5 minutes. unref() keeps this timer from
+// holding the process open (tests, scripts, serverless shutdown).
+const cleanupTimer = setInterval(() => {
   const now = Date.now()
   for (const [key, entry] of rateLimitStore.entries()) {
     if (entry.resetAt < now) {
@@ -17,6 +18,20 @@ setInterval(() => {
     }
   }
 }, 5 * 60 * 1000)
+cleanupTimer.unref?.()
+
+/**
+ * Best-effort caller IP, from the proxy headers set by the hosting platform.
+ * Used only as a rate-limit key, never for authorization.
+ */
+export function getClientIp(request: { headers: Headers }): string {
+  const forwarded = request.headers.get('x-forwarded-for')
+  if (forwarded) {
+    const first = forwarded.split(',')[0]?.trim()
+    if (first) return first
+  }
+  return request.headers.get('x-real-ip')?.trim() || 'unknown'
+}
 
 export interface RateLimitConfig {
   maxRequests: number
