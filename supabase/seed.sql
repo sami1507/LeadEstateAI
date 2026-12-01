@@ -1,5 +1,5 @@
 -- Seed data for development and testing
--- Note: In production, you'll create companies through the admin interface
+-- Note: for real offices use `npm run create-company` (see README)
 
 -- Insert sample company
 INSERT INTO companies (id, name, slug, default_language, contact_email, phone, subscription_plan, lead_limit, is_active)
@@ -18,13 +18,16 @@ VALUES
    'ar',
    true);
 
--- Note: To create users and company members, you need to:
--- 1. Sign up users through Supabase Auth (via your app or Supabase dashboard)
--- 2. Then insert into company_members table with the user's UUID
-
--- Example: After creating a user with UUID '123e4567-e89b-12d3-a456-426614174000'
+-- Note: this seed creates the demo company but no login. To sign in to the
+-- dashboard, link a user to it:
+-- 1. Create a user in Supabase (Authentication > Users > Add user)
+-- 2. Insert a company_members row with that user's UUID:
+--
 -- INSERT INTO company_members (company_id, user_id, role)
--- VALUES ('550e8400-e29b-41d4-a716-446655440000', '123e4567-e89b-12d3-a456-426614174000', 'owner');
+-- VALUES ('550e8400-e29b-41d4-a716-446655440000', '<user-uuid>', 'owner');
+--
+-- For a real office use `npm run create-company` instead: it creates the
+-- company, its settings and the owner account in one step.
 
 -- Insert sample leads for testing
 INSERT INTO leads (company_id, name, phone, intent, city, area, budget_min, budget_max, budget_text, rooms, timeline, property_type, score, label, status, summary, suggested_next_action)
@@ -129,3 +132,11 @@ SELECT
   unnest(ARRAY[-15, -20, -10, -20])
 FROM leads 
 WHERE phone IS NULL AND intent = 'unknown';
+
+-- Insert sample properties (used for the "matching properties" suggestions)
+INSERT INTO properties (company_id, title, city, area, price, rooms, property_type, listing_type, status)
+VALUES
+  ('550e8400-e29b-41d4-a716-446655440000', 'شقة 3 غرف مع شرفة', 'حيفا', 'وادي النسناس', 4500, '3', 'شقة', 'rent', 'available'),
+  ('550e8400-e29b-41d4-a716-446655440000', 'شقة 3.5 غرف مرممة', 'حيفا', 'الكرمل', 5200, '3.5', 'شقة', 'rent', 'available'),
+  ('550e8400-e29b-41d4-a716-446655440000', 'شقة 4 غرف قرب المركز', 'الناصرة', 'الحي الشرقي', 950000, '4', 'شقة', 'sale', 'available'),
+  ('550e8400-e29b-41d4-a716-446655440000', 'بيت أرضي مع حديقة', 'الناصرة', NULL, 1850000, '5', 'بيت', 'sale', 'reserved');

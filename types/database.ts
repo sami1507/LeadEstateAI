@@ -20,6 +20,8 @@ export interface Database {
           phone: string | null
           subscription_plan: string
           lead_limit: number
+          timezone: string
+          currency: string
           is_active: boolean
           created_at: string
           updated_at: string
@@ -34,6 +36,8 @@ export interface Database {
           phone?: string | null
           subscription_plan?: string
           lead_limit?: number
+          timezone?: string
+          currency?: string
           is_active?: boolean
           created_at?: string
           updated_at?: string
@@ -48,10 +52,13 @@ export interface Database {
           phone?: string | null
           subscription_plan?: string
           lead_limit?: number
+          timezone?: string
+          currency?: string
           is_active?: boolean
           created_at?: string
           updated_at?: string
         }
+        Relationships: []
       }
       company_members: {
         Row: {
@@ -75,6 +82,15 @@ export interface Database {
           role?: string
           created_at?: string
         }
+        Relationships: [
+          {
+            foreignKeyName: 'company_members_company_id_fkey'
+            columns: ['company_id']
+            isOneToOne: false
+            referencedRelation: 'companies'
+            referencedColumns: ['id']
+          },
+        ]
       }
       settings: {
         Row: {
@@ -107,6 +123,15 @@ export interface Database {
           created_at?: string
           updated_at?: string
         }
+        Relationships: [
+          {
+            foreignKeyName: 'settings_company_id_fkey'
+            columns: ['company_id']
+            isOneToOne: true
+            referencedRelation: 'companies'
+            referencedColumns: ['id']
+          },
+        ]
       }
       leads: {
         Row: {
@@ -130,6 +155,7 @@ export interface Database {
           status: string
           summary: string | null
           suggested_next_action: string | null
+          notes: string | null
           raw_extracted_json: Json | null
           created_at: string
           updated_at: string
@@ -155,6 +181,7 @@ export interface Database {
           status?: string
           summary?: string | null
           suggested_next_action?: string | null
+          notes?: string | null
           raw_extracted_json?: Json | null
           created_at?: string
           updated_at?: string
@@ -180,10 +207,20 @@ export interface Database {
           status?: string
           summary?: string | null
           suggested_next_action?: string | null
+          notes?: string | null
           raw_extracted_json?: Json | null
           created_at?: string
           updated_at?: string
         }
+        Relationships: [
+          {
+            foreignKeyName: 'leads_company_id_fkey'
+            columns: ['company_id']
+            isOneToOne: false
+            referencedRelation: 'companies'
+            referencedColumns: ['id']
+          },
+        ]
       }
       conversations: {
         Row: {
@@ -210,6 +247,22 @@ export interface Database {
           created_at?: string
           updated_at?: string
         }
+        Relationships: [
+          {
+            foreignKeyName: 'conversations_company_id_fkey'
+            columns: ['company_id']
+            isOneToOne: false
+            referencedRelation: 'companies'
+            referencedColumns: ['id']
+          },
+          {
+            foreignKeyName: 'conversations_lead_id_fkey'
+            columns: ['lead_id']
+            isOneToOne: false
+            referencedRelation: 'leads'
+            referencedColumns: ['id']
+          },
+        ]
       }
       messages: {
         Row: {
@@ -239,6 +292,22 @@ export interface Database {
           metadata?: Json | null
           created_at?: string
         }
+        Relationships: [
+          {
+            foreignKeyName: 'messages_company_id_fkey'
+            columns: ['company_id']
+            isOneToOne: false
+            referencedRelation: 'companies'
+            referencedColumns: ['id']
+          },
+          {
+            foreignKeyName: 'messages_conversation_id_fkey'
+            columns: ['conversation_id']
+            isOneToOne: false
+            referencedRelation: 'conversations'
+            referencedColumns: ['id']
+          },
+        ]
       }
       lead_score_reasons: {
         Row: {
@@ -265,6 +334,22 @@ export interface Database {
           weight?: number | null
           created_at?: string
         }
+        Relationships: [
+          {
+            foreignKeyName: 'lead_score_reasons_company_id_fkey'
+            columns: ['company_id']
+            isOneToOne: false
+            referencedRelation: 'companies'
+            referencedColumns: ['id']
+          },
+          {
+            foreignKeyName: 'lead_score_reasons_lead_id_fkey'
+            columns: ['lead_id']
+            isOneToOne: false
+            referencedRelation: 'leads'
+            referencedColumns: ['id']
+          },
+        ]
       }
       notification_logs: {
         Row: {
@@ -297,6 +382,22 @@ export interface Database {
           error_message?: string | null
           created_at?: string
         }
+        Relationships: [
+          {
+            foreignKeyName: 'notification_logs_company_id_fkey'
+            columns: ['company_id']
+            isOneToOne: false
+            referencedRelation: 'companies'
+            referencedColumns: ['id']
+          },
+          {
+            foreignKeyName: 'notification_logs_lead_id_fkey'
+            columns: ['lead_id']
+            isOneToOne: false
+            referencedRelation: 'leads'
+            referencedColumns: ['id']
+          },
+        ]
       }
       properties: {
         Row: {
@@ -308,6 +409,8 @@ export interface Database {
           price: number | null
           rooms: string | null
           property_type: string | null
+          listing_type: string
+          description: string | null
           status: string
           created_at: string
         }
@@ -320,6 +423,8 @@ export interface Database {
           price?: number | null
           rooms?: string | null
           property_type?: string | null
+          listing_type?: string
+          description?: string | null
           status?: string
           created_at?: string
         }
@@ -332,9 +437,20 @@ export interface Database {
           price?: number | null
           rooms?: string | null
           property_type?: string | null
+          listing_type?: string
+          description?: string | null
           status?: string
           created_at?: string
         }
+        Relationships: [
+          {
+            foreignKeyName: 'properties_company_id_fkey'
+            columns: ['company_id']
+            isOneToOne: false
+            referencedRelation: 'companies'
+            referencedColumns: ['id']
+          },
+        ]
       }
       appointments: {
         Row: {
@@ -364,6 +480,22 @@ export interface Database {
           notes?: string | null
           created_at?: string
         }
+        Relationships: [
+          {
+            foreignKeyName: 'appointments_company_id_fkey'
+            columns: ['company_id']
+            isOneToOne: false
+            referencedRelation: 'companies'
+            referencedColumns: ['id']
+          },
+          {
+            foreignKeyName: 'appointments_lead_id_fkey'
+            columns: ['lead_id']
+            isOneToOne: false
+            referencedRelation: 'leads'
+            referencedColumns: ['id']
+          },
+        ]
       }
     }
     Views: {
@@ -373,6 +505,9 @@ export interface Database {
       [_ in never]: never
     }
     Enums: {
+      [_ in never]: never
+    }
+    CompositeTypes: {
       [_ in never]: never
     }
   }
